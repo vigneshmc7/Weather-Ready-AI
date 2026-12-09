@@ -36,7 +36,7 @@ function attachConsoleCapture(page: Page): CapturedConsole[] {
   return captured;
 }
 
-test.describe("StormReady frontend smoke", () => {
+test.describe("Weather-Ready frontend smoke", () => {
   test("walks Chat -> Forecast -> Plans on default operator", async ({ page }) => {
     const issues = attachConsoleCapture(page);
 

@@ -1,6 +1,6 @@
 # 01 - System Overview
 
-StormReady V3 forecasts dinner cover counts for restaurants, explains the main
+Weather-Ready forecasts dinner cover counts for restaurants, explains the main
 drivers, collects operator context, and learns from actuals and feedback over
 time.
 

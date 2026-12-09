@@ -1,4 +1,4 @@
-# StormReady V3 Knowledge Base
+# Weather-Ready Knowledge Base
 
 This folder is the short-form map of the application. It is intended to give a
 Codex agent enough context to navigate the project without re-reading the whole

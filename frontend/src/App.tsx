@@ -635,10 +635,10 @@ function App() {
       <div className="app-backdrop" />
       <aside className="app-sidebar" aria-label="Primary navigation">
         <div className="sidebar-brand">
-          <div className="brand-mark">SR</div>
+          <div className="brand-mark">WR</div>
           {!sidebarCollapsed ? (
             <div className="sidebar-brand-meta">
-              <div className="brand-kicker">StormReady</div>
+              <div className="brand-kicker">Weather-Ready</div>
               <div className="sidebar-brand-tagline">Weather-aware dinner forecasting</div>
             </div>
           ) : null}
@@ -766,7 +766,7 @@ function App() {
           </header>
         ) : null}
 
-        {loading ? <div className="hero-card">Loading StormReady…</div> : null}
+        {loading ? <div className="hero-card">Loading Weather-Ready…</div> : null}
         {error ? <NoticeBanner tone="error" text={error} /> : null}
         {notice ? <NoticeBanner tone={notice.tone} text={notice.text} /> : null}
 
@@ -1367,8 +1367,8 @@ function SetupBootstrapPanel(props: {
           </h2>
           <p className="editor-panel-sub">
             {failed
-              ? `StormReady saved ${props.operatorName}, but the weather setup or first refresh did not finish.`
-              : `StormReady saved ${props.operatorName}. Weather setup and the first forecast refresh are running now.`}
+              ? `Weather-Ready saved ${props.operatorName}, but the weather setup or first refresh did not finish.`
+              : `Weather-Ready saved ${props.operatorName}. Weather setup and the first forecast refresh are running now.`}
           </p>
         </div>
       </header>
@@ -2160,7 +2160,7 @@ function ChatWorkspace(props: {
                     className={`message-bubble ${message.role === "operator" ? "user" : "assistant"}`}
                   >
                     <div className="message-role">
-                      {message.role === "operator" ? "You" : "StormReady"}
+                      {message.role === "operator" ? "You" : "Weather-Ready"}
                     </div>
                     <ReactMarkdown>{message.content}</ReactMarkdown>
                     {messageTime ? (
@@ -2180,8 +2180,8 @@ function ChatWorkspace(props: {
                 <ReactMarkdown>{props.pendingUserMessage}</ReactMarkdown>
               </article>
               <article className="message-bubble assistant is-thinking" aria-live="polite">
-                <div className="message-role">StormReady</div>
-                <div className="thinking-indicator" aria-label="StormReady is thinking">
+                <div className="message-role">Weather-Ready</div>
+                <div className="thinking-indicator" aria-label="Weather-Ready is thinking">
                   <svg
                     className="thinking-bolt"
                     viewBox="0 0 24 24"

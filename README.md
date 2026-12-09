@@ -126,7 +126,7 @@ npm run test:e2e --prefix frontend
 
 ## Architecture Notes
 
-StormReady uses a seven-role agent dispatcher inside the backend:
+Weather-Ready uses a seven-role agent dispatcher inside the backend:
 
 - `conversation_orchestrator`
 - `conversation_note_extractor`
@@ -158,7 +158,7 @@ For a new repository:
 git init
 git add .
 git status --short
-git commit -m "Initial StormReady import"
+git commit -m "Initial Weather-Ready import"
 git branch -M main
 git remote add origin <your-github-repo-url>
 git push -u origin main
