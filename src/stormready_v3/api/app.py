@@ -271,13 +271,17 @@ class HistoricalUploadReviewRequest(BaseModel):
 
 
 def _db_dependency() -> Database:
+    # FastAPI may run a sync generator dependency's setup and teardown on
+    # different threadpool threads, so the re-entrant runtime lock must not be
+    # held across the yield (releasing it from another thread raises and leaves
+    # it held). Statement-level access is serialized inside Database.
     with Database.runtime_lock():
         db = Database()
         db.initialize()
-        try:
-            yield db
-        finally:
-            db.close()
+    try:
+        yield db
+    finally:
+        db.close()
 
 
 app = FastAPI(title="StormReady API", version="0.1.0", lifespan=_lifespan)
