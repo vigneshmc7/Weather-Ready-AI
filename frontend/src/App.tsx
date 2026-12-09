@@ -23,6 +23,7 @@ import {
   sendChatMessage,
   submitActualEntry,
   submitServicePlan,
+  isDemo,
 } from "./api";
 import type {
   ActualEntryDraft,
@@ -327,7 +328,8 @@ function App() {
         const dash = nextWorkspace.dashboard;
         const hasPendingPlan = !!dash?.servicePlanWindow;
         const hasMissingActuals = (dash?.missingActuals?.length ?? 0) > 0;
-        setPage(hasPendingPlan || hasMissingActuals ? "plans" : "chat");
+        // The demo opens on the forecast, the screen a first-time visitor needs most.
+        setPage(isDemo ? "forecast" : hasPendingPlan || hasMissingActuals ? "plans" : "chat");
         setInitialRoutedOperator(operatorId);
       }
       if (previousSetupStatus && isSetupBootstrapActive(previousSetupStatus)) {
@@ -767,6 +769,21 @@ function App() {
         ) : null}
 
         {loading ? <div className="hero-card">Loading Weather-Ready…</div> : null}
+        {isDemo ? (
+          <div className="notice-banner info demo-banner">
+            Demo with a recorded run: a sample Brooklyn restaurant, forecast with live weather on{" "}
+            {dashboard?.referenceDate
+              ? new Date(`${dashboard.referenceDate}T12:00:00Z`).toLocaleDateString("en-US", {
+                  month: "short",
+                  day: "numeric",
+                  year: "numeric",
+                  timeZone: "UTC",
+                })
+              : "the recording date"}
+            . Chat replies are prerecorded and nothing you enter is saved.{" "}
+            <a href="/work/weather-ready/">Read the story</a>
+          </div>
+        ) : null}
         {error ? <NoticeBanner tone="error" text={error} /> : null}
         {notice ? <NoticeBanner tone={notice.tone} text={notice.text} /> : null}
 

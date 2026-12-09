@@ -124,6 +124,24 @@ npm run test:ui --prefix frontend
 npm run test:e2e --prefix frontend
 ```
 
+## Static Demo
+
+A static build of the frontend replays one recorded run, so it can be hosted
+without the backend or a model key. Forecasts, plans, actuals and the setup
+wizard use the real screens; chat replies are prerecorded from the same
+forecast, and nothing entered is saved.
+
+```bash
+# 1. Record a 14-day run for a sample restaurant (real backend, live public weather)
+PYTHONPATH=src .venv/bin/python scripts/demo/export_demo_fixtures.py
+
+# 2. Build the demo (asset paths under /weather-ready-ai/)
+scripts/demo/build_demo.sh [OUT_DIR]
+```
+
+The recording lives in `frontend/src/demo/fixtures/`; `frontend/src/demo/demoApi.ts`
+stands in for the API when the build sets `VITE_DEMO=1`.
+
 ## Architecture Notes
 
 Weather-Ready uses a seven-role agent dispatcher inside the backend:

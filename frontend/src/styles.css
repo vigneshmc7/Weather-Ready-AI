@@ -4419,3 +4419,10 @@ select option:checked {
     margin: 20px auto 22px;
   }
 }
+
+.demo-banner a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
