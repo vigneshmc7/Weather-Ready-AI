@@ -11,7 +11,6 @@ from stormready_v3.conversation.attention import build_operator_attention_summar
 from stormready_v3.storage.db import Database
 from stormready_v3.surfaces.operator_snapshot import OperatorRuntimeSnapshot, OperatorRuntimeSnapshotService
 from stormready_v3.surfaces.workflow_state import load_missing_actuals, load_service_plan_window
-from stormready_v3.conversation.agenda import LearningAgendaService
 from stormready_v3.conversation.equation_links import prediction_equation_contract, summarize_equation_learning_state
 from stormready_v3.conversation.memory import ConversationMemoryService
 
@@ -53,7 +52,6 @@ class ConversationContextService:
         self.db = db
         self.snapshot_service = OperatorRuntimeSnapshotService(db)
         self.memory_service = ConversationMemoryService(db)
-        self.agenda_service = LearningAgendaService(db)
 
     def build_context(
         self,
@@ -67,7 +65,6 @@ class ConversationContextService:
             operator_id=operator_id,
             reference_date=reference_date,
         )
-        self.agenda_service.sync(operator_id=operator_id, reference_date=reference_date)
         operator_facts = self.memory_service.load_active_facts(operator_id)
         recent_observations = self.memory_service.load_recent_observations(operator_id)
         open_hypotheses = self.memory_service.load_open_hypotheses(operator_id)

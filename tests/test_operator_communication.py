@@ -15,7 +15,9 @@ from stormready_v3.agents.unified import (
 )
 from stormready_v3.api.service import _build_card_status_map, _persist_notification_message, _serialize_card, _serialize_semantic_value
 from stormready_v3.conversation.attention import build_operator_attention_summary
+from stormready_v3.conversation.agenda import LearningAgendaService
 from stormready_v3.conversation.memory import ConversationMemoryService
+from stormready_v3.conversation.service import ConversationContextService
 from stormready_v3.conversation.notes import ConversationNoteService
 from stormready_v3.domain.enums import ServiceState, ServiceWindow
 from stormready_v3.operator_text import (
@@ -25,6 +27,7 @@ from stormready_v3.operator_text import (
     translate_operator_text,
 )
 from stormready_v3.storage.db import Database
+from stormready_v3.surfaces.operator_snapshot import OperatorRuntimeSnapshot
 from stormready_v3.surfaces.operator_snapshot import OperatorRuntimeSnapshotService
 from stormready_v3.surfaces.workflow_state import load_service_plan_window
 
@@ -291,6 +294,79 @@ class OperatorCommunicationTests(unittest.TestCase):
         item = items[0]
         self.assertEqual(item["communication_payload"]["what_i_need_from_you"], "Please log actual covers for Apr 11.")
         self.assertNotIn("question_text", item)
+
+    def test_conversation_context_build_does_not_sync_learning_agenda(self) -> None:
+        reference_date = date(2026, 4, 15)
+        self.db.execute(
+            """
+            INSERT INTO published_forecast_state (
+                operator_id, service_date, service_window, state_version, active_service_windows,
+                target_name, forecast_expected, forecast_low, forecast_high, confidence_tier,
+                posture, service_state, prediction_case, forecast_regime, horizon_mode,
+                top_drivers_json, major_uncertainties_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                "test_operator",
+                date(2026, 4, 14),
+                ServiceWindow.DINNER.value,
+                1,
+                ServiceWindow.DINNER.value,
+                "total_covers",
+                100,
+                90,
+                110,
+                "medium",
+                "NORMAL",
+                ServiceState.NORMAL.value,
+                "manual_baseline",
+                "cold_start",
+                "short",
+                "[]",
+                "[]",
+            ],
+        )
+        self.memory.upsert_agenda_item(
+            operator_id="test_operator",
+            agenda_key="missing_actuals",
+            agenda_type="missing_actuals",
+            question_kind="reminder",
+            communication_payload=communication_payload(
+                category="workflow_obligation",
+                what_is_true_now="Old reminder.",
+            ),
+            priority=10,
+        )
+        self.memory.resolve_agenda_item(
+            operator_id="test_operator",
+            agenda_key="missing_actuals",
+            status="expired",
+            resolution_note="old state",
+        )
+
+        ConversationContextService(self.db).build_context(
+            operator_id="test_operator",
+            reference_date=reference_date,
+            snapshot=OperatorRuntimeSnapshot(
+                operator_id="test_operator",
+                reference_date=reference_date,
+                horizon_end_date=reference_date,
+            ),
+        )
+
+        row = self.db.fetchone(
+            "SELECT status FROM learning_agenda WHERE operator_id = ? AND agenda_key = ?",
+            ["test_operator", "missing_actuals"],
+        )
+        self.assertEqual(row[0], "expired")
+        self.assertEqual(self.memory.load_learning_agenda("test_operator"), [])
+
+        LearningAgendaService(self.db).sync(operator_id="test_operator", reference_date=reference_date)
+        row = self.db.fetchone(
+            "SELECT status FROM learning_agenda WHERE operator_id = ? AND agenda_key = ?",
+            ["test_operator", "missing_actuals"],
+        )
+        self.assertEqual(row[0], "open")
 
     def test_keyed_learning_card_reply_resolves_without_prior_agent_question(self) -> None:
         agenda_key = "qualitative_pattern::staffing"

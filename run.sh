@@ -83,4 +83,4 @@ fi
 
 # --- Launch ---
 echo "Starting StormReady V3 (generic local runtime)..."
-exec "$VENV/bin/python" "$DIR/scripts/ops/start_local_stack.py" --ui --init-db-if-missing --open-browser
+exec "$VENV/bin/python" "$DIR/scripts/ops/start_local_stack.py" --ui --init-db-if-missing --open-browser --no-supervisor

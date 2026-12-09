@@ -1788,6 +1788,7 @@ class DeterministicOrchestrator:
                 status="completed",
                 source_summary=refresh_summary,
             )
+            self._sync_learning_agenda_after_refresh(profile.operator_id, run_date)
             if self._agent_dispatcher is not None:
                 from stormready_v3.workflows.retriever_hooks import run_retriever_hooks
 
@@ -1808,3 +1809,11 @@ class DeterministicOrchestrator:
                 source_summary=refresh_summary,
             )
             raise
+
+    def _sync_learning_agenda_after_refresh(self, operator_id: str, reference_date: date) -> None:
+        try:
+            from stormready_v3.conversation.agenda import LearningAgendaService
+
+            LearningAgendaService(self.db).sync(operator_id=operator_id, reference_date=reference_date)
+        except Exception:
+            pass

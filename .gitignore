@@ -62,3 +62,7 @@ knowledge-base/runtime_product_gap_audit.md
 .codex/
 .claudeignore
 .claude/
+
+# Private planning notes (not part of the public project)
+PLAN-*.md
+knowledge-base/step0-report.md

@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,93 @@ def _background_supervisor_interval_seconds() -> int:
     return background_supervisor_interval_seconds()
 
 
+def _db_timestamp(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def _recover_orphaned_runtime_state(db: Database) -> None:
+    recovered_at = _db_timestamp(datetime.now(UTC))
+    db.execute(
+        """
+        UPDATE forecast_refresh_runs
+        SET completed_at = ?,
+            status = ?,
+            source_summary_json = ?
+        WHERE status = 'running'
+        """,
+        [
+            recovered_at,
+            "failed",
+            '{"recovered_from_orphaned_runtime_state": true}',
+        ],
+    )
+    db.execute(
+        """
+        UPDATE refresh_request_queue
+        SET status = ?,
+            failed_at = ?,
+            failure_reason = ?
+        WHERE status = 'processing'
+        """,
+        [
+            "failed",
+            recovered_at,
+            "abandoned by previous backend process",
+        ],
+    )
+
+
+SEQUENCE_BACKED_TABLES: tuple[tuple[str, str, str], ...] = (
+    ("operator_weekly_baselines", "baseline_id", "baseline_id_seq"),
+    ("system_connections", "connection_id", "connection_id_seq"),
+    ("weather_baseline_profile", "profile_id", "weather_baseline_profile_seq"),
+    ("weather_pulls", "weather_pull_id", "weather_pull_id_seq"),
+    ("service_state_log", "state_log_id", "service_state_log_seq"),
+    ("prediction_components", "component_row_id", "prediction_component_seq"),
+    ("forecast_publication_snapshots", "snapshot_id", "forecast_publication_snapshot_seq"),
+    ("operator_actuals", "actual_row_id", "actual_row_seq"),
+    ("prediction_evaluations", "evaluation_id", "evaluation_seq"),
+    ("notification_events", "notification_id", "notification_event_seq"),
+    ("refresh_request_queue", "request_id", "refresh_request_seq"),
+    ("supervisor_tick_log", "tick_id", "supervisor_tick_seq"),
+    ("correction_suggestions", "suggestion_id", "correction_suggestion_seq"),
+    ("conversation_note_log", "note_id", "conversation_note_seq"),
+    ("conversation_messages", "message_id", "conversation_message_seq"),
+    ("operator_service_plan", "plan_id", "operator_service_plan_seq"),
+    ("operator_fact_memory", "fact_id", "operator_fact_seq"),
+    ("operator_hypothesis_state", "hypothesis_id", "operator_hypothesis_seq"),
+    ("learning_agenda", "agenda_id", "learning_agenda_seq"),
+    ("operator_observation_log", "observation_id", "operator_observation_seq"),
+    ("learning_decision_log", "decision_id", "learning_decision_seq"),
+    ("weather_assessment_log", "assessment_id", "weather_assessment_log_seq"),
+    ("source_check_log", "check_id", "source_check_log_seq"),
+    ("forecast_scenario_state", "scenario_id", "forecast_scenario_state_seq"),
+    ("operator_context_adjustment_log", "adjustment_id", "operator_context_adjustment_log_seq"),
+)
+
+
+def _sync_runtime_sequences(db: Database) -> None:
+    for table_name, id_column, sequence_name in SEQUENCE_BACKED_TABLES:
+        max_row = db.fetchone(f"SELECT COALESCE(MAX({id_column}), 0) FROM {table_name}")
+        max_id = int(max_row[0] or 0) if max_row is not None else 0
+        sequence_row = db.fetchone(
+            """
+            SELECT COALESCE(last_value, start_value - increment_by)
+            FROM duckdb_sequences()
+            WHERE sequence_name = ?
+            """,
+            [sequence_name],
+        )
+        if sequence_row is None:
+            continue
+        sequence_value = int(sequence_row[0] or 0)
+        while sequence_value < max_id:
+            next_row = db.fetchone(f"SELECT nextval('{sequence_name}')")
+            sequence_value = int(next_row[0] or sequence_value + 1) if next_row is not None else sequence_value + 1
+
+
 class _BackgroundSupervisorLoop:
     def __init__(self) -> None:
         self._thread: threading.Thread | None = None
@@ -72,29 +160,31 @@ class _BackgroundSupervisorLoop:
     def _run(self) -> None:
         interval_seconds = _background_supervisor_interval_seconds()
         while not self._stop_event.is_set():
-            db = Database()
             try:
-                from stormready_v3.orchestration.orchestrator import DeterministicOrchestrator
-                from stormready_v3.orchestration.supervisor import SupervisorService
+                with Database.runtime_lock():
+                    db = Database()
+                    try:
+                        from stormready_v3.orchestration.orchestrator import DeterministicOrchestrator
+                        from stormready_v3.orchestration.supervisor import SupervisorService
 
-                db.initialize()
-                provider = build_agent_model_provider()
-                dispatcher = build_agent_dispatcher(db, provider)
-                orchestrator = DeterministicOrchestrator(db, agent_dispatcher=dispatcher)
-                orchestrator.initialize()
-                supervisor = SupervisorService(orchestrator)
-                result = supervisor.run_tick()
-                LOGGER.info(
-                    "background supervisor tick completed operators=%s queue=%s scheduled=%s event=%s",
-                    len(result.processed_operator_ids),
-                    result.queued_requests_completed,
-                    result.scheduled_runs,
-                    result.event_mode_runs,
-                )
+                        db.initialize()
+                        provider = build_agent_model_provider()
+                        dispatcher = build_agent_dispatcher(db, provider)
+                        orchestrator = DeterministicOrchestrator(db, agent_dispatcher=dispatcher)
+                        orchestrator.initialize()
+                        supervisor = SupervisorService(orchestrator)
+                        result = supervisor.run_tick()
+                        LOGGER.info(
+                            "background supervisor tick completed operators=%s queue=%s scheduled=%s event=%s",
+                            len(result.processed_operator_ids),
+                            result.queued_requests_completed,
+                            result.scheduled_runs,
+                            result.event_mode_runs,
+                        )
+                    finally:
+                        db.close()
             except Exception:
                 LOGGER.exception("background supervisor tick failed")
-            finally:
-                db.close()
             if self._stop_event.wait(interval_seconds):
                 break
 
@@ -106,8 +196,11 @@ _BACKGROUND_SUPERVISOR_LOOP = _BackgroundSupervisorLoop()
 async def _lifespan(app_instance: FastAPI):
     provider = build_agent_model_provider()
     agent_db = Database()
-    agent_db.initialize()
-    app_instance.state.agent_dispatcher = build_agent_dispatcher(agent_db, provider)
+    with Database.runtime_lock():
+        agent_db.initialize()
+        _sync_runtime_sequences(agent_db)
+        _recover_orphaned_runtime_state(agent_db)
+        app_instance.state.agent_dispatcher = build_agent_dispatcher(agent_db, provider)
     _BACKGROUND_SUPERVISOR_LOOP.start()
     try:
         yield
@@ -178,12 +271,13 @@ class HistoricalUploadReviewRequest(BaseModel):
 
 
 def _db_dependency() -> Database:
-    db = Database()
-    db.initialize()
-    try:
-        yield db
-    finally:
-        db.close()
+    with Database.runtime_lock():
+        db = Database()
+        db.initialize()
+        try:
+            yield db
+        finally:
+            db.close()
 
 
 app = FastAPI(title="StormReady API", version="0.1.0", lifespan=_lifespan)

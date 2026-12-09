@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import json
+import logging
 import re
 import threading
 from datetime import UTC, date, datetime, timedelta
@@ -31,10 +32,7 @@ from stormready_v3.operator_text import (
 )
 from stormready_v3.runtime_bridge import (
     enrich_cards_with_deltas,
-    load_pending_notifications,
     load_snapshot_deltas,
-    mark_notifications_delivered,
-    notifications_to_chat_message,
 )
 from stormready_v3.reference.operator_history import (
     clear_operator_reference_selection,
@@ -74,6 +72,8 @@ ACTIVE_SETUP_BOOTSTRAP_STATUSES = {"pending", "running"}
 TERMINAL_SETUP_BOOTSTRAP_STATUSES = {"completed", "failed"}
 _SETUP_BOOTSTRAP_THREADS: dict[str, threading.Thread] = {}
 _SETUP_BOOTSTRAP_LOCK = threading.Lock()
+_NOTIFICATION_SYNC_LOCK = threading.Lock()
+LOGGER = logging.getLogger(__name__)
 
 
 def onboarding_options() -> dict[str, Any]:
@@ -1087,12 +1087,15 @@ def _persist_setup_bootstrap_status(
 
 def _spawn_setup_bootstrap_thread(db_path: Path, operator_id: str) -> None:
     def worker() -> None:
-        worker_db = Database(db_path=db_path)
+        worker_db: Database | None = None
         try:
-            worker_db.initialize()
-            _run_post_setup_bootstrap(worker_db, operator_id)
+            with Database.runtime_lock():
+                worker_db = Database(db_path=db_path)
+                worker_db.initialize()
+                _run_post_setup_bootstrap(worker_db, operator_id)
         finally:
-            worker_db.close()
+            if worker_db is not None:
+                worker_db.close()
             with _SETUP_BOOTSTRAP_LOCK:
                 active_thread = _SETUP_BOOTSTRAP_THREADS.get(operator_id)
                 if active_thread is threading.current_thread():
@@ -1192,6 +1195,28 @@ def bootstrap_state(db: Database) -> dict[str, Any]:
     }
 
 
+def _sync_learning_agenda(db: Database, operator_id: str, reference_date: date) -> bool:
+    try:
+        from stormready_v3.conversation.agenda import LearningAgendaService
+
+        LearningAgendaService(db).sync(operator_id=operator_id, reference_date=reference_date)
+    except Exception:
+        LOGGER.exception("learning agenda sync failed for operator_id=%s", operator_id)
+        return False
+    return True
+
+
+def _sync_operator_notifications(db: Database, operator_id: str, reference_date: date) -> bool:
+    try:
+        with _NOTIFICATION_SYNC_LOCK:
+            _sync_missing_actual_notifications(db, operator_id, reference_date)
+            _sync_service_plan_notifications(db, operator_id, reference_date)
+    except Exception:
+        LOGGER.exception("operator notification sync failed for operator_id=%s", operator_id)
+        return False
+    return True
+
+
 def build_workspace(
     db: Database,
     operator_id: str | None,
@@ -1272,8 +1297,6 @@ def build_workspace(
             },
         }
 
-    _sync_missing_actual_notifications(db, operator_id, resolved_reference_date)
-    _sync_service_plan_notifications(db, operator_id, resolved_reference_date)
     packet = OperatorStatePacketService(db).build_packet(
         operator_id=operator_id,
         reference_date=resolved_reference_date,
@@ -1316,27 +1339,6 @@ def build_workspace(
         operating_moment=str((conversation.operator_attention_summary or {}).get("operating_moment") or ""),
     )
 
-    notifications = load_pending_notifications(db, operator_id)
-    if notifications:
-        notification_message = notifications_to_chat_message(
-            notifications,
-            conversation.operator_attention_summary,
-        )
-        notification_created_at = max(
-            (
-                _coerce_datetime(item.get("created_at"))
-                for item in notifications
-            ),
-            default=None,
-        ) or _db_now()
-        if notification_message:
-            _persist_notification_message(
-                db,
-                operator_id=operator_id,
-                content=notification_message,
-                created_at=notification_created_at,
-            )
-        mark_notifications_delivered(db, [item["notification_id"] for item in notifications])
     pending_notification_count_row = db.fetchone(
         "SELECT COUNT(*) FROM notification_events WHERE operator_id = ? AND status = 'pending'",
         [operator_id],
@@ -1490,15 +1492,18 @@ def complete_onboarding(db: Database, payload: dict[str, Any]) -> dict[str, Any]
         },
     )
     readiness_result = executor.execute(resolved_operator_id, "check_readiness", {})
+    resolved_reference_date = _resolve_reference_date(None)
     ensure_setup_context_digests(
         db,
         operator_id=resolved_operator_id,
-        reference_date=_resolve_reference_date(None),
+        reference_date=resolved_reference_date,
         force=True,
     )
     bootstrap = None
     if readiness_result.success and readiness_result.data.get("forecast_ready"):
         bootstrap = ensure_setup_bootstrap_job(db, resolved_operator_id, force_restart=True)
+    _sync_learning_agenda(db, resolved_operator_id, resolved_reference_date)
+    _sync_operator_notifications(db, resolved_operator_id, resolved_reference_date)
 
     return {
         "operatorId": resolved_operator_id,
@@ -1543,6 +1548,8 @@ def post_chat_message(
         learning_agenda_key=learning_agenda_key,
     )
     final_operator_id = response.operator_id or operator_id
+    _sync_learning_agenda(db, final_operator_id, resolved_reference_date)
+    _sync_operator_notifications(db, final_operator_id, resolved_reference_date)
     return {
         "operatorId": final_operator_id,
         "assistantMessage": response.text,
@@ -1650,6 +1657,8 @@ def submit_actual_entry(
             note_captured = True
             correction_staged = note_result.correction_suggestion_id is not None
     _resolve_actual_due_notifications(db, operator_id=operator_id, service_date=service_date, service_window=ServiceWindow.DINNER)
+    _sync_learning_agenda(db, operator_id, resolved_reference_date)
+    _sync_operator_notifications(db, operator_id, resolved_reference_date)
     if agent_dispatcher is not None:
         from stormready_v3.workflows.retriever_hooks import run_retriever_hooks
 
@@ -1760,6 +1769,8 @@ def submit_service_plan(
         note=f"service_plan::{service_date.isoformat()}",
         agent_dispatcher=agent_dispatcher,
     )
+    _sync_learning_agenda(db, operator_id, resolved_reference_date)
+    _sync_operator_notifications(db, operator_id, resolved_reference_date)
     summary = f"Saved the operating plan for {service_date.isoformat()} as {service_state_label(service_state.value)}."
     if planned_total_covers is not None:
         summary += f" Planned around {planned_total_covers} covers."
@@ -1834,6 +1845,8 @@ def request_refresh_now(
         note=f"api_refresh::{reason or 'operator requested'}",
         agent_dispatcher=agent_dispatcher,
     )
+    _sync_learning_agenda(db, operator_id, resolved_reference_date)
+    _sync_operator_notifications(db, operator_id, resolved_reference_date)
     success = True
     if refresh_status.get("ran_refresh"):
         message = "Forecasts refreshed. The dashboard is now up to date."
@@ -1855,6 +1868,8 @@ def request_refresh_now(
 def start_setup_bootstrap_now(db: Database, operator_id: str, *, reference_date: date | None = None) -> dict[str, Any]:
     resolved_reference_date = _resolve_reference_date(reference_date)
     status = ensure_setup_bootstrap_job(db, operator_id, force_restart=True)
+    _sync_learning_agenda(db, operator_id, resolved_reference_date)
+    _sync_operator_notifications(db, operator_id, resolved_reference_date)
     return {
         "setupBootstrap": status,
         "workspace": build_workspace(db, operator_id, reference_date=resolved_reference_date, run_supervisor=False),
@@ -2624,6 +2639,8 @@ def _run_post_setup_bootstrap(db: Database, operator_id: str) -> dict[str, Any]:
     refresh_result = ToolExecutor(db).execute(operator_id, "request_refresh", {"reason": "setup completion"})
     if refresh_result.success:
         steps.append("Forecasts refreshed.")
+        _sync_learning_agenda(db, operator_id, _resolve_reference_date(None))
+        _sync_operator_notifications(db, operator_id, _resolve_reference_date(None))
     else:
         steps.append(refresh_result.message or "The first refresh did not complete.")
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 import json
+import threading
 from typing import Any
 
 from stormready_v3.conversation.equation_links import equation_link_for_runtime_target
@@ -53,6 +54,8 @@ def _hydrate_learning_agenda_item(row: Any) -> dict[str, Any]:
 
 
 class ConversationMemoryService:
+    _LEARNING_AGENDA_LOCK = threading.RLock()
+
     def __init__(self, db: Database) -> None:
         self.db = db
         self.repo = ConversationMemoryRepository(db)
@@ -452,30 +455,68 @@ class ConversationMemoryService:
         proposed_false_value: Any = None,
         cooldown_until: datetime | None = None,
     ) -> None:
-        existing = self.db.fetchone(
-            """
-            SELECT agenda_id, status, last_asked_at, asked_count
-            FROM learning_agenda
-            WHERE operator_id = ? AND agenda_key = ?
-            """,
-            [operator_id, agenda_key],
-        )
-        communication_blob = _json_dumps(communication_payload) if communication_payload is not None else None
-        true_blob = _json_dumps(proposed_true_value) if proposed_true_value is not None else None
-        false_blob = _json_dumps(proposed_false_value) if proposed_false_value is not None else None
-        if existing is None:
+        with self._LEARNING_AGENDA_LOCK:
+            existing = self.db.fetchone(
+                """
+                SELECT agenda_id, status, last_asked_at, asked_count
+                FROM learning_agenda
+                WHERE operator_id = ? AND agenda_key = ?
+                """,
+                [operator_id, agenda_key],
+            )
+            communication_blob = _json_dumps(communication_payload) if communication_payload is not None else None
+            true_blob = _json_dumps(proposed_true_value) if proposed_true_value is not None else None
+            false_blob = _json_dumps(proposed_false_value) if proposed_false_value is not None else None
+            if existing is None:
+                self.db.execute(
+                    """
+                    INSERT INTO learning_agenda (
+                        operator_id, agenda_key, agenda_type, status, priority, question_kind,
+                        communication_payload_json, rationale, expected_impact, hypothesis_key, service_date, target_fact_key,
+                        proposed_true_value_json, proposed_false_value_json, cooldown_until,
+                        created_at, last_updated_at
+                    ) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        operator_id,
+                        agenda_key,
+                        agenda_type,
+                        priority,
+                        question_kind,
+                        communication_blob,
+                        rationale,
+                        expected_impact,
+                        hypothesis_key,
+                        service_date,
+                        target_fact_key,
+                        true_blob,
+                        false_blob,
+                        cooldown_until,
+                        _db_timestamp(),
+                        _db_timestamp(),
+                    ],
+                )
+                return
             self.db.execute(
                 """
-                INSERT INTO learning_agenda (
-                    operator_id, agenda_key, agenda_type, status, priority, question_kind,
-                    communication_payload_json, rationale, expected_impact, hypothesis_key, service_date, target_fact_key,
-                    proposed_true_value_json, proposed_false_value_json, cooldown_until,
-                    created_at, last_updated_at
-                ) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                UPDATE learning_agenda
+                SET agenda_type = ?,
+                    status = CASE WHEN status = 'resolved' THEN status ELSE 'open' END,
+                    priority = ?,
+                    question_kind = ?,
+                    communication_payload_json = ?,
+                    rationale = ?,
+                    expected_impact = ?,
+                    hypothesis_key = ?,
+                    service_date = ?,
+                    target_fact_key = ?,
+                    proposed_true_value_json = ?,
+                    proposed_false_value_json = ?,
+                    cooldown_until = ?,
+                    last_updated_at = ?
+                WHERE operator_id = ? AND agenda_key = ?
                 """,
                 [
-                    operator_id,
-                    agenda_key,
                     agenda_type,
                     priority,
                     question_kind,
@@ -489,47 +530,10 @@ class ConversationMemoryService:
                     false_blob,
                     cooldown_until,
                     _db_timestamp(),
-                    _db_timestamp(),
+                    operator_id,
+                    agenda_key,
                 ],
             )
-            return
-        self.db.execute(
-            """
-            UPDATE learning_agenda
-            SET agenda_type = ?,
-                status = CASE WHEN status = 'resolved' THEN status ELSE 'open' END,
-                priority = ?,
-                question_kind = ?,
-                communication_payload_json = ?,
-                rationale = ?,
-                expected_impact = ?,
-                hypothesis_key = ?,
-                service_date = ?,
-                target_fact_key = ?,
-                proposed_true_value_json = ?,
-                proposed_false_value_json = ?,
-                cooldown_until = ?,
-                last_updated_at = ?
-            WHERE operator_id = ? AND agenda_key = ?
-            """,
-            [
-                agenda_type,
-                priority,
-                question_kind,
-                communication_blob,
-                rationale,
-                expected_impact,
-                hypothesis_key,
-                service_date,
-                target_fact_key,
-                true_blob,
-                false_blob,
-                cooldown_until,
-                _db_timestamp(),
-                operator_id,
-                agenda_key,
-            ],
-        )
 
     def resolve_agenda_item(
         self,
@@ -539,24 +543,25 @@ class ConversationMemoryService:
         resolution_note: str | None = None,
         status: str = "resolved",
     ) -> None:
-        self.db.execute(
-            """
-            UPDATE learning_agenda
-            SET status = ?,
-                resolved_at = ?,
-                resolution_note = ?,
-                last_updated_at = ?
-            WHERE operator_id = ? AND agenda_key = ?
-            """,
-            [
-                status,
-                _db_timestamp(),
-                resolution_note,
-                _db_timestamp(),
-                operator_id,
-                agenda_key,
-            ],
-        )
+        with self._LEARNING_AGENDA_LOCK:
+            self.db.execute(
+                """
+                UPDATE learning_agenda
+                SET status = ?,
+                    resolved_at = ?,
+                    resolution_note = ?,
+                    last_updated_at = ?
+                WHERE operator_id = ? AND agenda_key = ?
+                """,
+                [
+                    status,
+                    _db_timestamp(),
+                    resolution_note,
+                    _db_timestamp(),
+                    operator_id,
+                    agenda_key,
+                ],
+            )
 
     def mark_agenda_asked(
         self,
@@ -565,23 +570,24 @@ class ConversationMemoryService:
         agenda_key: str,
         cooldown_hours: int = 24,
     ) -> None:
-        self.db.execute(
-            """
-            UPDATE learning_agenda
-            SET last_asked_at = ?,
-                asked_count = COALESCE(asked_count, 0) + 1,
-                cooldown_until = ?,
-                last_updated_at = ?
-            WHERE operator_id = ? AND agenda_key = ?
-            """,
-            [
-                _db_timestamp(),
-                _db_timestamp(datetime.now(UTC) + timedelta(hours=cooldown_hours)),
-                _db_timestamp(),
-                operator_id,
-                agenda_key,
-            ],
-        )
+        with self._LEARNING_AGENDA_LOCK:
+            self.db.execute(
+                """
+                UPDATE learning_agenda
+                SET last_asked_at = ?,
+                    asked_count = COALESCE(asked_count, 0) + 1,
+                    cooldown_until = ?,
+                    last_updated_at = ?
+                WHERE operator_id = ? AND agenda_key = ?
+                """,
+                [
+                    _db_timestamp(),
+                    _db_timestamp(datetime.now(UTC) + timedelta(hours=cooldown_hours)),
+                    _db_timestamp(),
+                    operator_id,
+                    agenda_key,
+                ],
+            )
 
     def load_learning_agenda(
         self,
@@ -591,23 +597,24 @@ class ConversationMemoryService:
         limit: int = 12,
     ) -> list[dict[str, Any]]:
         where_clause = "" if include_resolved else "AND status IN ('open', 'snoozed')"
-        rows = self.db.fetchall(
-            f"""
-            SELECT agenda_key, agenda_type, status, priority, question_kind,
-                   communication_payload_json, rationale, expected_impact, hypothesis_key, service_date, target_fact_key,
-                   proposed_true_value_json, proposed_false_value_json, cooldown_until,
-                   last_asked_at, asked_count, created_at, last_updated_at
-            FROM learning_agenda
-            WHERE operator_id = ?
-              {where_clause}
-            ORDER BY
-                CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 ELSE 2 END,
-                priority ASC,
-                last_updated_at DESC
-            LIMIT ?
-            """,
-            [operator_id, limit],
-        )
+        with self._LEARNING_AGENDA_LOCK:
+            rows = self.db.fetchall(
+                f"""
+                SELECT agenda_key, agenda_type, status, priority, question_kind,
+                       communication_payload_json, rationale, expected_impact, hypothesis_key, service_date, target_fact_key,
+                       proposed_true_value_json, proposed_false_value_json, cooldown_until,
+                       last_asked_at, asked_count, created_at, last_updated_at
+                FROM learning_agenda
+                WHERE operator_id = ?
+                  {where_clause}
+                ORDER BY
+                    CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 ELSE 2 END,
+                    priority ASC,
+                    last_updated_at DESC
+                LIMIT ?
+                """,
+                [operator_id, limit],
+            )
         return [_hydrate_learning_agenda_item(row) for row in rows]
 
     def learning_agenda_item(
@@ -618,20 +625,21 @@ class ConversationMemoryService:
         include_resolved: bool = False,
     ) -> dict[str, Any] | None:
         where_clause = "" if include_resolved else "AND status IN ('open', 'snoozed')"
-        row = self.db.fetchone(
-            f"""
-            SELECT agenda_key, agenda_type, status, priority, question_kind,
-                   communication_payload_json, rationale, expected_impact, hypothesis_key, service_date, target_fact_key,
-                   proposed_true_value_json, proposed_false_value_json, cooldown_until,
-                   last_asked_at, asked_count, created_at, last_updated_at
-            FROM learning_agenda
-            WHERE operator_id = ?
-              AND agenda_key = ?
-              {where_clause}
-            LIMIT 1
-            """,
-            [operator_id, agenda_key],
-        )
+        with self._LEARNING_AGENDA_LOCK:
+            row = self.db.fetchone(
+                f"""
+                SELECT agenda_key, agenda_type, status, priority, question_kind,
+                       communication_payload_json, rationale, expected_impact, hypothesis_key, service_date, target_fact_key,
+                       proposed_true_value_json, proposed_false_value_json, cooldown_until,
+                       last_asked_at, asked_count, created_at, last_updated_at
+                FROM learning_agenda
+                WHERE operator_id = ?
+                  AND agenda_key = ?
+                  {where_clause}
+                LIMIT 1
+                """,
+                [operator_id, agenda_key],
+            )
         return _hydrate_learning_agenda_item(row) if row is not None else None
 
     def current_learning_question(self, operator_id: str) -> dict[str, Any] | None:
@@ -655,21 +663,22 @@ class ConversationMemoryService:
         return reminders[:limit]
 
     def most_recent_asked_question(self, operator_id: str, *, max_age_hours: int = 72) -> dict[str, Any] | None:
-        row = self.db.fetchone(
-            """
-            SELECT agenda_key, agenda_type, status, priority, question_kind,
-                   communication_payload_json, rationale, expected_impact, hypothesis_key, service_date, target_fact_key,
-                   proposed_true_value_json, proposed_false_value_json, cooldown_until,
-                   last_asked_at, asked_count, created_at, last_updated_at
-            FROM learning_agenda
-            WHERE operator_id = ?
-              AND status = 'open'
-              AND last_asked_at IS NOT NULL
-            ORDER BY last_asked_at DESC
-            LIMIT 1
-            """,
-            [operator_id],
-        )
+        with self._LEARNING_AGENDA_LOCK:
+            row = self.db.fetchone(
+                """
+                SELECT agenda_key, agenda_type, status, priority, question_kind,
+                       communication_payload_json, rationale, expected_impact, hypothesis_key, service_date, target_fact_key,
+                       proposed_true_value_json, proposed_false_value_json, cooldown_until,
+                       last_asked_at, asked_count, created_at, last_updated_at
+                FROM learning_agenda
+                WHERE operator_id = ?
+                  AND status = 'open'
+                  AND last_asked_at IS NOT NULL
+                ORDER BY last_asked_at DESC
+                LIMIT 1
+                """,
+                [operator_id],
+            )
         if row is None:
             return None
         item = _hydrate_learning_agenda_item(row)

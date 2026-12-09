@@ -12,6 +12,8 @@ from stormready_v3.config.settings import DEFAULT_DB_PATH, MIGRATIONS_ROOT
 
 class Database:
     _CONNECT_LOCK = threading.Lock()
+    _EXECUTE_LOCK = threading.RLock()
+    _RUNTIME_LOCK = threading.RLock()
     _INITIALIZED_LOCK = threading.Lock()
     _INITIALIZED_PATHS: set[str] = set()
 
@@ -23,6 +25,10 @@ class Database:
 
     def _db_key(self) -> str:
         return str(self.db_path.resolve())
+
+    @classmethod
+    def runtime_lock(cls) -> threading.RLock:
+        return cls._RUNTIME_LOCK
 
     def connect(self) -> duckdb.DuckDBPyConnection:
         if self._conn is None:
@@ -52,16 +58,19 @@ class Database:
             self._conn = None
 
     def execute(self, sql: str, params: list[Any] | tuple[Any, ...] | None = None) -> duckdb.DuckDBPyConnection:
-        conn = self.connect()
-        if params is None:
-            return conn.execute(sql)
-        return conn.execute(sql, params)
+        with self._EXECUTE_LOCK:
+            conn = self.connect()
+            if params is None:
+                return conn.execute(sql)
+            return conn.execute(sql, params)
 
     def fetchall(self, sql: str, params: list[Any] | tuple[Any, ...] | None = None) -> list[tuple[Any, ...]]:
-        return self.execute(sql, params).fetchall()
+        with self._EXECUTE_LOCK:
+            return self.execute(sql, params).fetchall()
 
     def fetchone(self, sql: str, params: list[Any] | tuple[Any, ...] | None = None) -> tuple[Any, ...] | None:
-        return self.execute(sql, params).fetchone()
+        with self._EXECUTE_LOCK:
+            return self.execute(sql, params).fetchone()
 
     def initialize(self) -> None:
         db_key = self._db_key()

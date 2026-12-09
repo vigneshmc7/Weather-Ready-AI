@@ -161,8 +161,11 @@ function App() {
   const [chatHasMore, setChatHasMore] = useState<boolean>(true);
   const [chatLoadingOlder, setChatLoadingOlder] = useState<boolean>(false);
   const [reviewingUpload, setReviewingUpload] = useState(false);
+  const didInitialize = useRef(false);
 
   useEffect(() => {
+    if (didInitialize.current) return;
+    didInitialize.current = true;
     void initialize();
   }, []);
 

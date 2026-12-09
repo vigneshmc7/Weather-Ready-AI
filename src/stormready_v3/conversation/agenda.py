@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+import threading
 from typing import Any
 
 from stormready_v3.storage.db import Database
@@ -12,12 +13,28 @@ from .memory import ConversationMemoryService
 
 
 class LearningAgendaService:
+    _LOCKS_LOCK = threading.Lock()
+    _OPERATOR_LOCKS: dict[str, threading.Lock] = {}
+
     def __init__(self, db: Database) -> None:
         self.db = db
         self.memory = ConversationMemoryService(db)
         self.hypotheses = LearningHypothesisService(db)
 
     def sync(self, *, operator_id: str, reference_date: date) -> None:
+        with self._lock_for_operator(operator_id):
+            self._sync_unlocked(operator_id=operator_id, reference_date=reference_date)
+
+    @classmethod
+    def _lock_for_operator(cls, operator_id: str) -> threading.Lock:
+        with cls._LOCKS_LOCK:
+            lock = cls._OPERATOR_LOCKS.get(operator_id)
+            if lock is None:
+                lock = threading.Lock()
+                cls._OPERATOR_LOCKS[operator_id] = lock
+            return lock
+
+    def _sync_unlocked(self, *, operator_id: str, reference_date: date) -> None:
         self.hypotheses.sync(operator_id=operator_id)
         self._retire_legacy_hypotheses(operator_id=operator_id)
         self._sync_missing_actuals_reminder(operator_id=operator_id, reference_date=reference_date)
