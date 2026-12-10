@@ -4426,3 +4426,55 @@ select option:checked {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+.desktop-notice {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100dvh;
+  box-sizing: border-box;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+}
+
+.desktop-notice-card {
+  box-sizing: border-box;
+  width: min(420px, 100%);
+  display: grid;
+  gap: 16px;
+  justify-items: start;
+  padding: 28px 24px;
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  border-radius: 20px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.desktop-notice-card h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.6rem;
+}
+
+.desktop-notice-card p {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.desktop-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.desktop-notice-link {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

@@ -46,6 +46,7 @@ import type {
 import { WeatherGlyph, weatherLabel } from "./components/WeatherGlyph";
 import { StatusPipRow, type PipLabelMap } from "./components/StatusPip";
 import { GlyphLegend } from "./components/GlyphLegend";
+import { DesktopNotice } from "./demo/DesktopNotice";
 
 type Page = "chat" | "forecast" | "plans";
 type DashboardMode = "detail" | "table";
@@ -635,6 +636,7 @@ function App() {
   return (
     <div className={`app-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
       <div className="app-backdrop" />
+      {isDemo ? <DesktopNotice /> : null}
       <aside className="app-sidebar" aria-label="Primary navigation">
         <div className="sidebar-brand">
           <div className="brand-mark">WR</div>
